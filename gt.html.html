@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Async & Objects Demo</title>
+<style>
+    body {
+        font-family: Arial, sans-serif;
+        background: #f4f6f8;
+        padding: 30px;
+    }
+    h1 {
+        color: #333;
+    }
+    button {
+        padding: 10px 15px;
+        margin: 5px;
+        border: none;
+        background: #4CAF50;
+        color: white;
+        cursor: pointer;
+        border-radius: 5px;
+    }
+    button:hover {
+        background: #45a049;
+    }
+    #output {
+        margin-top: 20px;
+        padding: 15px;
+        background: white;
+        border-radius: 8px;
+        min-height: 150px;
+        box-shadow: 0 0 10px rgba(0,0,0,0.1);
+        white-space: pre-wrap;
+    }
+</style>
+</head>
+<body>
+
+<h1>Async & Objects Demo</h1>
+
+<button onclick="testSequential()">Sequential</button>
+<button onclick="testParallel()">Parallel (Limit 2)</button>
+<button onclick="testRetry()">Retry</button>
+<button onclick="testTimeout()">Timeout</button>
+<button onclick="testDeep()">Deep Clone / Equal</button>
+<button onclick="testBindCallNew()">Bind / Call / New</button>
+
+<div id="output"></div>
+
+<script>
+
+// ===== Helpers =====
+function log(text) {
+    document.getElementById("output").textContent += text + "\n";
+}
+
+function clearOutput() {
+    document.getElementById("output").textContent = "";
+}
+
+// ===== Async Functions =====
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function runSequential(tasks) {
+    const results = [];
+    for (const task of tasks) {
+        results.push(await task());
+    }
+    return results;
+}
+
+async function runWithLimit(tasks, limit) {
+    const results = [];
+    let index = 0;
+
+    async function worker() {
+        while (index < tasks.length) {
+            const i = index++;
+            results[i] = await tasks[i]();
+        }
+    }
+
+    const workers = Array(Math.min(limit, tasks.length))
+        .fill(null)
+        .map(worker);
+
+    await Promise.all(workers);
+    return results;
+}
+
+async function retry(fn, attempts) {
+    let lastError;
+    for (let i = 0; i < attempts; i++) {
+        try {
+            return await fn();
+        } catch (e) {
+            lastError = e;
+        }
+    }
+    throw lastError;
+}
+
+function timeout(promise, ms) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("Timeout exceeded")), ms)
+        )
+    ]);
+}
+
+// ===== Object Functions =====
+function deepClone(obj, map = new WeakMap()) {
+    if (obj === null || typeof obj !== "object") return obj;
+    if (map.has(obj)) return map.get(obj);
+
+    const clone = Array.isArray(obj) ? [] : {};
+    map.set(obj, clone);
+
+    for (let key in obj) {
+        clone[key] = deepClone(obj[key], map);
+    }
+
+    return clone;
+}
+
+function deepEqual(a, b) {
+    if (a === b) return true;
+    if (typeof a !== "object" || a === null ||
+        typeof b !== "object" || b === null) return false;
+
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+
+    if (keysA.length !== keysB.length) return false;
+
+    for (let key of keysA) {
+        if (!deepEqual(a[key], b[key])) return false;
+    }
+
+    return true;
+}
+
+Function.prototype.myBind = function(context, ...args) {
+    const fn = this;
+    return function(...newArgs) {
+        return fn.apply(context, [...args, ...newArgs]);
+    };
+};
+
+Function.prototype.myCall = function(context, ...args) {
+    context = context || window;
+    const symbol = Symbol();
+    context[symbol] = this;
+    const result = context[symbol](...args);
+    delete context[symbol];
+    return result;
+};
+
+function myNew(Constructor, ...args) {
+    const obj = Object.create(Constructor.prototype);
+    const result = Constructor.apply(obj, args);
+    return (typeof result === "object" && result !== null) ? result : obj;
+}
+
+// ===== Tests =====
+
+async function testSequential() {
+    clearOutput();
+    log("Running sequential...");
+    const tasks = [
+        async () => { await sleep(1000); return 1; },
+        async () => { await sleep(500); return 2; },
+        async () => { await sleep(300); return 3; }
+    ];
+    const result = await runSequential(tasks);
+    log("Result: " + JSON.stringify(result));
+}
+
+async function testParallel() {
+    clearOutput();
+    log("Running parallel with limit 2...");
+    const tasks = [
+        async () => { await sleep(1000); return 1; },
+        async () => { await sleep(500); return 2; },
+        async () => { await sleep(300); return 3; }
+    ];
+    const result = await runWithLimit(tasks, 2);
+    log("Result: " + JSON.stringify(result));
+}
+
+async function testRetry() {
+    clearOutput();
+    log("Testing retry...");
+    let count = 0;
+    const unstable = async () => {
+        count++;
+        if (count < 3) throw new Error("Fail attempt " + count);
+        return "Success on attempt " + count;
+    };
+    const result = await retry(unstable, 5);
+    log(result);
+}
+
+async function testTimeout() {
+    clearOutput();
+    log("Testing timeout...");
+    try {
+        await timeout(sleep(2000), 1000);
+    } catch (e) {
+        log("Caught: " + e.message);
+    }
+}
+
+function testDeep() {
+    clearOutput();
+    const obj = { a: 1, b: { c: 2 } };
+    const clone = deepClone(obj);
+    log("Deep equal: " + deepEqual(obj, clone));
+}
+
+function testBindCallNew() {
+    clearOutput();
+
+    function greet(name) {
+        return this.prefix + " " + name;
+    }
+
+    const bound = greet.myBind({ prefix: "Hello" });
+    log("Bind: " + bound("World"));
+
+    log("Call: " + greet.myCall({ prefix: "Hi" }, "John"));
+
+    function Person(name) {
+        this.name = name;
+    }
+
+    Person.prototype.say = function() {
+        return "My name is " + this.name;
+    };
+
+    const p = myNew(Person, "Alice");
+    log("New: " + p.say());
+}
+
+</script>
+
+</body>
+</html>
